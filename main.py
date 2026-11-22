@@ -1,0 +1,301 @@
+import http.server
+import socketserver
+import socket
+import json
+import os
+import shutil
+import urllib.parse
+import re
+import mimetypes
+import threading
+import traceback
+import sys
+
+try:
+    import tkinter as tk
+    from tkinter import filedialog
+    TK_OK = True
+except ImportError:
+    TK_OK = False
+
+PORT = 8000
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+dialog_lock = threading.Lock()
+
+# ==================== STATE TRONG RAM ====================
+shared_files = []  # [{'name': ..., 'size': ..., 'data': bytes, 'origin': 'local'|'remote'}]
+notes_list = []    # ['Nội dung 1', 'Nội dung 2', ...]
+
+# ==================== MULTIPART PARSER ====================
+CHUNK_SIZE = 64 * 1024
+
+def parse_multipart_stream(rfile, content_length, boundary):
+    delim = b'--' + boundary
+    buf = bytearray()
+    remaining = content_length
+    
+    try:
+        while remaining > 0:
+            chunk = rfile.read(min(CHUNK_SIZE, remaining))
+            if not chunk: 
+                break
+            buf.extend(chunk)
+            remaining -= len(chunk)
+    except (ConnectionResetError, BrokenPipeError):
+        print('[INFO] Client đã hủy upload (ngắt kết nối).', file=sys.stderr)
+        return None
+
+    if len(buf) < content_length:
+        print(f'[INFO] Hủy upload: nhận {len(buf)}/{content_length} bytes.', file=sys.stderr)
+        return None
+
+    body = bytes(buf)
+    parts = []
+    segments = body.split(delim)
+    
+    for seg in segments:
+        if not seg or seg.strip() in (b'', b'--'): 
+            continue
+        if seg.startswith(b'\r\n'): seg = seg[2:]
+        if seg.endswith(b'\r\n'): seg = seg[:-2]
+        if b'\r\n\r\n' not in seg: 
+            continue
+
+        header_blob, data = seg.split(b'\r\n\r\n', 1)
+        headers = {}
+        try:
+            for line in header_blob.decode('utf-8', errors='replace').split('\r\n'):
+                if ':' in line:
+                    k, v = line.split(':', 1)
+                    headers[k.strip().lower()] = v.strip()
+        except Exception: 
+            continue
+
+        cd = headers.get('content-disposition', '')
+        m_name = re.search(r'name="([^"]*)"', cd)
+        m_file = re.search(r'filename="([^"]*)"', cd)
+        field_name = m_name.group(1) if m_name else None
+        filename = m_file.group(1) if m_file else None
+
+        if filename:
+            safe = os.path.basename(filename).replace('\x00', '').strip() or 'unnamed'
+            parts.append({'name': field_name, 'filename': safe, 'data': data})
+        else:
+            parts.append({'name': field_name, 'filename': None, 'data': data})
+    return parts
+
+
+# ==================== FILE PICKER ====================
+def open_file_dialog():
+    if not TK_OK: return None
+    result = {'paths': []}
+    def _run():
+        with dialog_lock:
+            root = tk.Tk()
+            root.withdraw()
+            root.attributes('-topmost', True)
+            try:
+                paths = filedialog.askopenfilenames(title='Chọn file để share', parent=root)
+                result['paths'] = list(paths)
+            finally:
+                root.destroy()
+    t = threading.Thread(target=_run)
+    t.start()
+    t.join()
+    return result['paths']
+
+
+# ==================== HANDLER ====================
+class Handler(http.server.SimpleHTTPRequestHandler):
+    timeout = 300
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=BASE_DIR, **kwargs)
+
+    def do_GET(self):
+        path = urllib.parse.urlparse(self.path).path
+        
+        if path == '/api/my-ip': return self._json({'ip': self._get_local_ip()})
+        if path == '/api/is-local': return self._json({'is_local': self._is_local_client()})
+        if path == '/api/files': return self._json({'files': self._files_with_urls()})
+        if path == '/api/text': return self._json(notes_list)
+        
+        if path.startswith('/download/'):
+            # Xử lý URL dạng /download/0/ten-file.pdf
+            parts = path[len('/download/'):].split('/')
+            idx_str = parts[0]
+            return self._download(idx_str)
+            
+        if path == '/download-apk':
+            apk_path = os.path.join(BASE_DIR, 'FileShareApp.apk')
+            if os.path.isfile(apk_path):
+                return self._serve_file_from_disk(apk_path, 'application/vnd.android.package-archive')
+            return self.send_error(404, 'APK not found')
+
+        return super().do_GET()
+
+    def do_POST(self):
+        try:
+            path = urllib.parse.urlparse(self.path).path
+            if path == '/api/pick-files':
+                if not self._is_local_client(): return self._json({'ok': False}, status=403)
+                return self._pick_files()
+            if path == '/api/upload': return self._upload_from_client()
+            if path == '/api/remove-file': return self._remove_file()
+            if path == '/api/text/save':
+                length = int(self.headers.get('Content-Length', 0))
+                body = self.rfile.read(length)
+                new_notes = json.loads(body.decode('utf-8'))
+                if isinstance(new_notes, list):
+                    global notes_list
+                    notes_list = new_notes
+                return self._json({'ok': True})
+            
+            self.send_error(404)
+        except Exception as e:
+            print('[ERROR]', e, file=sys.stderr)
+            traceback.print_exc()
+            try: self._json({'ok': False, 'error': str(e)}, status=500)
+            except Exception: pass
+
+    # ================== XỬ LÝ FILE ==================
+    def _pick_files(self):
+        if not TK_OK: return self._json({'ok': False, 'error': 'Thiếu tkinter'})
+        paths = open_file_dialog()
+        if not paths: return self._json({'ok': True, 'added': 0})
+        
+        added = 0
+        for p in paths:
+            if not os.path.isfile(p): continue
+            with open(p, 'rb') as f:
+                data = f.read()
+            shared_files.append({
+                'name': os.path.basename(p),
+                'size': len(data),
+                'data': data,
+                'origin': 'local'
+            })
+            added += 1
+        return self._json({'ok': True, 'added': added})
+
+    def _upload_from_client(self):
+        ctype = self.headers.get('Content-Type', '')
+        if 'multipart/form-data' not in ctype: return self._json({'ok': False}, status=400)
+        m = re.search(r'boundary=([^;]+)', ctype)
+        boundary = m.group(1).strip().strip('"').encode('utf-8')
+        length = int(self.headers.get('Content-Length', 0))
+        
+        parts = parse_multipart_stream(self.rfile, length, boundary)
+        
+        if parts is None:
+            return self._json({'ok': False, 'error': 'Upload cancelled'}, status=400)
+        
+        saved = []
+        for p in parts:
+            if p.get('filename') and p.get('data'):
+                shared_files.append({
+                    'name': p['filename'],
+                    'size': len(p['data']),
+                    'data': p['data'],
+                    'origin': 'remote'
+                })
+                saved.append({'name': p['filename'], 'size': len(p['data'])})
+        return self._json({'ok': True, 'saved': saved})
+
+    def _remove_file(self):
+        length = int(self.headers.get('Content-Length', 0))
+        body = self.rfile.read(length)
+        try:
+            target_name = json.loads(body.decode('utf-8')).get('name', '')
+        except Exception: return self._json({'ok': False}, status=400)
+        
+        global shared_files
+        new_list = [f for f in shared_files if f['name'] != target_name]
+        removed = len(new_list) < len(shared_files)
+        shared_files = new_list
+        return self._json({'ok': removed})
+
+    def _files_with_urls(self):
+        out = []
+        for idx, f in enumerate(shared_files):
+            out.append({
+                'idx': idx, 
+                'name': f['name'],
+                'size': f['size'], 
+                # SỬA Ở ĐÂY: Thêm tên file vào cuối URL để WebView nhận diện đuôi
+                'url': f'/download/{idx}/{urllib.parse.quote(f["name"])}',
+                'origin': f.get('origin', 'local')
+            })
+        return out
+
+    def _download(self, idx_str):
+        try: idx = int(idx_str)
+        except ValueError: return self.send_error(400)
+        
+        if idx < 0 or idx >= len(shared_files): return self.send_error(404)
+        f = shared_files[idx]
+        
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/octet-stream')
+        # SỬA Ở ĐÂY: Header RFC 5987 để không lỗi font tiếng Việt
+        self.send_header('Content-Disposition', f"attachment; filename*=UTF-8''{urllib.parse.quote(f['name'])}")
+        self.send_header('Content-Length', str(f['size']))
+        self.end_headers()
+        self.wfile.write(f['data'])
+
+    def _serve_file_from_disk(self, path, mime):
+        size = os.path.getsize(path)
+        name = os.path.basename(path)
+        self.send_response(200)
+        self.send_header('Content-Type', mime)
+        self.send_header('Content-Disposition', f"attachment; filename*=UTF-8''{urllib.parse.quote(name)}")
+        self.send_header('Content-Length', str(size))
+        self.end_headers()
+        with open(path, 'rb') as f:
+            shutil.copyfileobj(f, self.wfile)
+
+    # ================== HELPERS ==================
+    def _is_local_client(self):
+        client_ip = self.client_address[0]
+        return client_ip in ('127.0.0.1', '::1', 'localhost') or client_ip == self._get_local_ip()
+
+    def _json(self, data, status=200):
+        body = json.dumps(data, ensure_ascii=False).encode('utf-8')
+        try:
+            self.send_response(status)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            self.send_header('Content-Length', str(len(body)))
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError): pass
+
+    @staticmethod
+    def _get_local_ip():
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect(('8.8.8.8', 80))
+            return s.getsockname()[0]
+        except Exception: return '127.0.0.1'
+        finally: s.close()
+
+    def log_message(self, fmt, *args):
+        if args and str(args[1]) not in ('200', '304'): super().log_message(fmt, *args)
+
+
+class ThreadingTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+if __name__ == '__main__':
+    local_ip = Handler._get_local_ip()
+    print('=' * 60)
+    print(' File Share Server đang chạy (Lưu trong RAM 100%)')
+    print(f' → Máy này:       http://localhost:{PORT}')
+    print(f' → Máy khác/đt:   http://{local_ip}:{PORT}')
+    print('=' * 60)
+    with ThreadingTCPServer(('0.0.0.0', PORT), Handler) as httpd:
+        try: httpd.serve_forever()
+        except KeyboardInterrupt: print('\nĐã dừng server.')
