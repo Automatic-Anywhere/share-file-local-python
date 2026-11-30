@@ -206,9 +206,8 @@
             }
         }
 
-        // HÀM NHẬN ĐƯỜNG DẪN FILE TỪ JAVA VÀ UPLOAD LÊN SERVER
-        window.onFilePickedNative = function(filePath, fileName) {
-            showToast('⏳ Đang gửi file lên Server...');
+        window.onFilePickedNative = function(base64Data, fileName) {
+            showToast('⏳ Đang xử lý file...');
             
             const progressBox = document.getElementById('progressBox');
             const progressBar = document.getElementById('progressBar');
@@ -223,11 +222,29 @@
             progressBar.style.background = '#2196F3';
             btnCancel.style.display = 'block'; 
 
-            // Gửi đường dẫn file lên server qua API
+            // Chuyển Base64 thành Blob
+            const byteCharacters = atob(base64Data);
+            const byteNumbers = new Array(byteCharacters.length);
+            for (let i = 0; i < byteCharacters.length; i++) {
+                byteNumbers[i] = byteCharacters.charCodeAt(i);
+            }
+            const byteArray = new Uint8Array(byteNumbers);
+            const blob = new Blob([byteArray]);
+
+            // Đưa vào FormData và gửi lên Server
+            const formData = new FormData();
+            formData.append("files", blob, fileName);
+
             currentXHR = new XMLHttpRequest();
-            // Dùng POST để gửi đường dẫn
-            currentXHR.open('POST', '/api/upload_path', true);
-            currentXHR.setRequestHeader("Content-Type", "application/json");
+            currentXHR.open('POST', '/api/upload', true);
+
+            currentXHR.upload.onprogress = function(event) {
+                if (event.lengthComputable) {
+                    const percent = Math.round((event.loaded / event.total) * 100);
+                    progressBar.style.width = percent + '%';
+                    progressPercent.textContent = percent + '%';
+                }
+            };
 
             currentXHR.onload = function() {
                 if (currentXHR.status === 200) {
@@ -251,16 +268,7 @@
                 currentXHR = null;
             };
 
-            // Gửi dữ liệu JSON chứa filePath và fileName
-            currentXHR.send(JSON.stringify({ path: filePath, name: fileName }));
-            
-            // Vì gửi qua JSON không có progress (do nhẹ), nên ta giả lập progress
-            setTimeout(() => {
-                if (currentXHR) {
-                    progressBar.style.width = '50%';
-                    progressPercent.textContent = '50%';
-                }
-            }, 200);
+            currentXHR.send(formData);
         };
 
         document.getElementById('fileInput').addEventListener('change', function (e) {
@@ -357,12 +365,52 @@
                             <span class="file-size">${(f.size/1024).toFixed(1)} KB ${f.origin==='remote' ? '<span style="color:#ff9800;font-size:10px;">(từ ĐT)</span>' : ''}</span>
                         </div>
                         <div class="file-actions">
-                            <a href="${f.url}" download="${f.name}" title="Tải xuống" style="font-size:20px; text-decoration:none;">⬇️</a>
+                            <!-- Nếu là máy tính (cần lưu vào Downloads), dùng button và JS -->
+                            ${isLocalClient 
+                                ? `<button onclick="downloadFilePC(${f.idx}, '${escapeHtml(f.name)}')" title="Tải xuống" style="font-size:20px;">⬇️</button>` 
+                                : `<a href="${f.url}" download="${f.name}" title="Tải xuống" style="font-size:20px; text-decoration:none;">⬇️</a>`
+                            }
                             <button onclick="deleteFile('${f.name}')" title="Xoá file">🗑️</button>
                         </div>
                     </div>
                 `).join('');
             } catch (err) {}
+        }
+
+        // Tải file về thư mục Downloads của máy tính (Python)
+        async function downloadFilePC(idx, filename) {
+            const progressBox = document.getElementById('progressBox');
+            const progressBar = document.getElementById('progressBar');
+            const progressFileName = document.getElementById('progressFileName');
+            const progressPercent = document.getElementById('progressPercent');
+            const btnCancel = document.getElementById('btnCancelProgress');
+
+            progressBox.style.display = 'block';
+            progressFileName.textContent = filename;
+            progressPercent.textContent = '0%';
+            progressBar.style.width = '0%';
+            progressBar.style.background = '#2196F3';
+            btnCancel.style.display = 'block'; 
+
+            try {
+                const res = await fetch('/api/save-to-pc', {
+                    method: 'POST',
+                    body: JSON.stringify({ idx: idx })
+                });
+                const data = await res.json();
+                if (data.ok) {
+                    progressBar.style.width = '100%';
+                    progressPercent.textContent = 'Hoàn tất!';
+                    progressBar.style.background = '#4CAF50';
+                    btnCancel.style.display = 'none';
+                    showToast('✅ Đã lưu file vào thư mục Downloads!');
+                    setTimeout(() => { progressBox.style.display = 'none'; }, 1500);
+                    return;
+                }
+            } catch (e) {
+                showToast('❌ Lỗi lưu file!');
+                progressBox.style.display = 'none';
+            }
         }
 
         async function deleteFile(name) {
