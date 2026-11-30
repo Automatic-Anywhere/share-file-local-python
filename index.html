@@ -5,13 +5,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>File Share App</title>
     <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/clipboard.js/2.0.11/clipboard.min.js"></script>
     <style>
         * { margin:0; padding:0; box-sizing:border-box; font-family:'Segoe UI', Tahoma, sans-serif; }
         body { background: #f0f2f5; min-height:100vh; display:flex; justify-content:center; padding:20px 15px; }
         .container { background:white; border-radius:16px; padding:25px; box-shadow:0 10px 30px rgba(0,0,0,.1); width:100%; max-width:800px; }
         h1 { color:#333; text-align:center; margin-bottom:20px; font-size:22px; }
         
-        /* TABS */
         .tabs { display:flex; border-bottom: 2px solid #eee; margin-bottom: 20px; }
         .tab-btn { flex:1; padding:12px; text-align:center; font-weight:bold; color:#777; cursor:pointer; border:none; background:none; transition:all 0.3s; font-size:14px; }
         .tab-btn.active { color:#2196F3; border-bottom: 3px solid #2196F3; margin-bottom: -2px; }
@@ -24,7 +24,6 @@
         .btn-secondary { background:#2196F3; color:white; }
         .input-box { width:100%; padding:12px; border:1px solid #ccc; border-radius:8px; font-size:14px; margin-bottom:10px; outline:none; }
         
-        /* TAB FILE */
         .file-item { display:flex; align-items:center; justify-content:space-between; padding:12px; background:#f9f9f9; border-radius:8px; margin-bottom:10px; border-left:4px solid #2196F3; }
         .file-info { display:flex; flex-direction:column; flex:1; }
         .file-name { font-weight:bold; font-size:14px; color:#333; word-break:break-all; }
@@ -34,18 +33,12 @@
         .upload-input { display:none; }
         .hint-small { font-size:12px; color:#888; margin-top:10px; line-height:1.5; }
 
-        /* HỘP UPLOAD */
-        #uploadProgressBox {
-            display: none; margin-top: 15px; background: #e3f2fd;
-            border: 1px solid #90caf9; border-radius: 8px; padding: 12px;
-        }
+        #progressBox { display: none; margin-top: 15px; background: #e3f2fd; border: 1px solid #90caf9; border-radius: 8px; padding: 12px; }
         .up-header { display:flex; justify-content:space-between; margin-bottom:8px; font-size:13px; font-weight:bold; color:#0d47a1; }
         .progress-wrap { background: #cfd8dc; border-radius: 6px; overflow: hidden; height: 16px; position: relative; margin-bottom:10px; }
         .progress-bar { height: 100%; width: 0%; background: #2196F3; transition: width 0.2s; }
-        .progress-text { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: bold; color: #000; }
         .btn-cancel-up { background: #f44336; color: white; padding: 6px 12px; font-size: 12px; border-radius: 6px; }
 
-        /* TAB TEXT */
         .note-item { display:flex; align-items:center; gap:8px; margin-bottom:12px; background:#fff; padding:10px; border-radius:8px; border: 2px solid #eee; transition: border-color 0.3s; }
         .note-item.editing { border-color: #f44336; }
         .note-item.saved { border-color: #4CAF50; }
@@ -56,7 +49,6 @@
         .btn-copy { color:#2196F3; }
         .btn-del { color:#f44336; }
 
-        /* POPUP EDIT */
         #editModal { display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.5); z-index:100; justify-content:center; align-items:center; padding:20px; }
         .modal-content { background:white; width:100%; max-width:600px; padding:20px; border-radius:12px; box-shadow:0 5px 15px rgba(0,0,0,0.3); display:flex; flex-direction:column; gap:15px; }
         .modal-content textarea { width:100%; height:250px; padding:10px; border:1px solid #ccc; border-radius:8px; font-size:15px; font-family:inherit; resize:none; }
@@ -64,11 +56,13 @@
         .btn-cancel { background:#9e9e9e; color:white; }
         .btn-save { background:#4CAF50; color:white; }
 
-        /* TAB SHARE */
         .url-box { display:flex; gap:10px; margin-bottom:15px; }
         .qr-container { display:flex; justify-content:center; margin:20px 0; }
         .apk-box { background:#fff3e0; padding:20px; border-radius:12px; text-align:center; border:2px dashed #ff9800; margin-top:20px; }
         .btn-apk { background:#ff9800; color:white; text-decoration:none; padding:10px 20px; border-radius:8px; display:inline-block; margin-top:10px; font-weight:bold; }
+
+        #toast { visibility: hidden; min-width: 250px; background-color: #333; color: #fff; text-align: center; border-radius: 8px; padding: 12px 16px; position: fixed; z-index: 1000; left: 50%; bottom: 30px; transform: translateX(-50%) translateY(20px); font-size: 14px; opacity: 0; transition: opacity 0.3s, transform 0.3s; box-shadow: 0 4px 12px rgba(0,0,0,0.15); }
+        #toast.show { visibility: visible; opacity: 1; transform: translateX(-50%) translateY(0); }
     </style>
 </head>
 <body>
@@ -85,17 +79,16 @@
             <button class="btn-primary" id="uploadBtn" onclick="handleUploadClick()">📤 Tải File Lên</button>
             <input type="file" id="fileInput" class="upload-input" multiple>
             
-            <!-- HỘP UPLOAD -->
-            <div id="uploadProgressBox">
+            <div id="progressBox">
                 <div class="up-header">
-                    <span id="upFileName">Tên_file.mp4</span>
-                    <span id="upPercent">0%</span>
+                    <span id="progressFileName">Tên_file.mp4</span>
+                    <span id="progressPercent">0%</span>
                 </div>
                 <div class="progress-wrap">
                     <div class="progress-bar" id="progressBar"></div>
                 </div>
                 <div style="display:flex; justify-content:flex-end;">
-                    <button class="btn-cancel-up" id="btnCancelUpload" onclick="cancelUpload()">❌ Hủy</button>
+                    <button class="btn-cancel-up" id="btnCancelProgress" onclick="cancelTransfer()">❌ Hủy</button>
                 </div>
             </div>
 
@@ -112,12 +105,12 @@
             <p style="margin-bottom:10px; font-size:14px; color:#555;">Đường dẫn truy cập:</p>
             <div class="url-box">
                 <input type="text" id="shareUrl" class="input-box" readonly>
-                <button class="btn-secondary" onclick="copyLink()">Copy</button>
+                <button class="btn-secondary copy-link-btn">Copy</button>
             </div>
             <div class="qr-container"><div id="qrcode"></div></div>
             <div class="apk-box">
                 <h3 style="color:#e65100; margin-bottom:5px;">📱 Tải App cho máy khác</h3>
-                <a href="/download-apk" class="btn-apk">⬇️ Tải File APK</a>
+                <a href="https://github.com/Automatic-Anywhere/share-file-local-apk/releases/latest/download/app-debug.apk" class="btn-apk">⬇️ Tải File APK</a>
             </div>
         </div>
     </div>
@@ -133,11 +126,20 @@
         </div>
     </div>
 
+    <div id="toast">Thông báo</div>
+
     <script>
         let isLocalClient = false;
         let qrInstance = null;
         let currentXHR = null;
         let isAborted = false;
+
+        function showToast(message) {
+            const toast = document.getElementById('toast');
+            toast.textContent = message;
+            toast.className = 'show';
+            setTimeout(function(){ toast.className = toast.className.replace('show', ''); }, 2500);
+        }
 
         function openTab(tabId) {
             document.querySelectorAll('.tab-content').forEach(el => el.classList.remove('active'));
@@ -146,13 +148,22 @@
             event.currentTarget.classList.add('active');
         }
 
-        // ==================== INIT ====================
+        function initClipboard() {
+            var clipboard = new ClipboardJS('.copy-btn');
+            clipboard.on('success', function(e) { showToast('📋 Đã sao chép văn bản!'); e.clearSelection(); });
+            clipboard.on('error', function(e) { showToast('❌ Lỗi sao chép!'); });
+
+            new ClipboardJS('.copy-link-btn', {
+                text: function() { return document.getElementById('shareUrl').value; }
+            }).on('success', function() { showToast('🔗 Đã copy link!'); })
+              .on('error', function() { showToast('❌ Lỗi copy link!'); });
+        }
+
         window.addEventListener('DOMContentLoaded', async () => {
             await detectClient();
             fetchNotesFromServer();
             loadFileList();
             loadShareInfo();
-            
             setInterval(loadFileList, 2000);
             setInterval(() => fetchNotesFromServer(true), 3000);
         });
@@ -172,40 +183,101 @@
             }
         }
 
-        // ==================== FILE ====================
         async function handleUploadClick() {
-            if (isLocalClient) await pickFilesOnServer();
-            else document.getElementById('fileInput').click();
+            if (isLocalClient) {
+                // Nếu là máy tính (Python)
+                const btn = document.getElementById('uploadBtn');
+                const original = btn.innerHTML;
+                btn.innerHTML = '⏳ Đang mở hộp thoại...';
+                try {
+                    const res = await fetch('/api/pick-files', { method: 'POST' });
+                    const data = await res.json();
+                    if (data.ok && data.added > 0) await loadFileList();
+                } catch (err) {}
+                btn.innerHTML = original;
+            } else {
+                // Nếu là điện thoại (App), gọi cầu nối Java để chọn file
+                if (window.AndroidApp && window.AndroidApp.openFilePicker) {
+                    window.AndroidApp.openFilePicker();
+                } else {
+                    // Fallback cho trình duyệt thường
+                    document.getElementById('fileInput').click();
+                }
+            }
         }
 
-        async function pickFilesOnServer() {
-            const btn = document.getElementById('uploadBtn');
-            const original = btn.innerHTML;
-            btn.innerHTML = '⏳ Đang mở hộp thoại...';
-            try {
-                const res = await fetch('/api/pick-files', { method: 'POST' });
-                const data = await res.json();
-                if (data.ok && data.added > 0) await loadFileList();
-            } catch (err) {}
-            btn.innerHTML = original;
-        }
+        // HÀM NHẬN ĐƯỜNG DẪN FILE TỪ JAVA VÀ UPLOAD LÊN SERVER
+        window.onFilePickedNative = function(filePath, fileName) {
+            showToast('⏳ Đang gửi file lên Server...');
+            
+            const progressBox = document.getElementById('progressBox');
+            const progressBar = document.getElementById('progressBar');
+            const progressFileName = document.getElementById('progressFileName');
+            const progressPercent = document.getElementById('progressPercent');
+            const btnCancel = document.getElementById('btnCancelProgress');
 
-        // --- XỬ LÝ UPLOAD ---
+            progressBox.style.display = 'block';
+            progressFileName.textContent = fileName;
+            progressPercent.textContent = '0%';
+            progressBar.style.width = '0%';
+            progressBar.style.background = '#2196F3';
+            btnCancel.style.display = 'block'; 
+
+            // Gửi đường dẫn file lên server qua API
+            currentXHR = new XMLHttpRequest();
+            // Dùng POST để gửi đường dẫn
+            currentXHR.open('POST', '/api/upload_path', true);
+            currentXHR.setRequestHeader("Content-Type", "application/json");
+
+            currentXHR.onload = function() {
+                if (currentXHR.status === 200) {
+                    progressBar.style.width = '100%';
+                    progressPercent.textContent = 'Hoàn tất!';
+                    progressBar.style.background = '#4CAF50';
+                    btnCancel.style.display = 'none';
+                    showToast('✅ Upload thành công!');
+                    loadFileList();
+                    setTimeout(() => { progressBox.style.display = 'none'; }, 1500);
+                } else {
+                    showToast('❌ Lỗi upload!');
+                    progressBox.style.display = 'none';
+                }
+                currentXHR = null;
+            };
+
+            currentXHR.onerror = function() {
+                showToast('❌ Lỗi kết nối mạng!');
+                progressBox.style.display = 'none';
+                currentXHR = null;
+            };
+
+            // Gửi dữ liệu JSON chứa filePath và fileName
+            currentXHR.send(JSON.stringify({ path: filePath, name: fileName }));
+            
+            // Vì gửi qua JSON không có progress (do nhẹ), nên ta giả lập progress
+            setTimeout(() => {
+                if (currentXHR) {
+                    progressBar.style.width = '50%';
+                    progressPercent.textContent = '50%';
+                }
+            }, 200);
+        };
+
         document.getElementById('fileInput').addEventListener('change', function (e) {
             const files = e.target.files;
             if (!files.length) return;
 
             isAborted = false;
             const file = files[0]; 
-            const progressBox = document.getElementById('uploadProgressBox');
+            const progressBox = document.getElementById('progressBox');
             const progressBar = document.getElementById('progressBar');
-            const upFileName = document.getElementById('upFileName');
-            const upPercent = document.getElementById('upPercent');
-            const btnCancel = document.getElementById('btnCancelUpload');
+            const progressFileName = document.getElementById('progressFileName');
+            const progressPercent = document.getElementById('progressPercent');
+            const btnCancel = document.getElementById('btnCancelProgress');
 
             progressBox.style.display = 'block';
-            upFileName.textContent = file.name;
-            upPercent.textContent = '0%';
+            progressFileName.textContent = file.name;
+            progressPercent.textContent = '0%';
             progressBar.style.width = '0%';
             progressBar.style.background = '#2196F3';
             btnCancel.style.display = 'block'; 
@@ -220,24 +292,22 @@
                 if (event.lengthComputable) {
                     const percent = Math.round((event.loaded / event.total) * 100);
                     progressBar.style.width = percent + '%';
-                    upPercent.textContent = percent + '%';
+                    progressPercent.textContent = percent + '%';
                 }
             };
 
             currentXHR.onload = function() {
                 if (isAborted) return; 
-
                 if (currentXHR.status === 200) {
-                    upPercent.textContent = 'Hoàn tất!';
+                    progressPercent.textContent = 'Hoàn tất!';
                     progressBar.style.width = '100%';
                     progressBar.style.background = '#4CAF50';
                     btnCancel.style.display = 'none'; 
-                    
                     loadFileList();
-
+                    showToast('✅ Upload thành công!');
                     setTimeout(() => { progressBox.style.display = 'none'; }, 1500);
                 } else {
-                    alert("Lỗi upload file!");
+                    showToast('❌ Lỗi upload file!');
                     progressBox.style.display = 'none';
                 }
                 currentXHR = null;
@@ -246,7 +316,7 @@
 
             currentXHR.onerror = function() {
                 if (isAborted) return;
-                alert("Lỗi kết nối mạng!");
+                showToast('❌ Lỗi kết nối mạng!');
                 progressBox.style.display = 'none';
                 currentXHR = null;
                 e.target.value = '';
@@ -255,20 +325,18 @@
             currentXHR.send(form);
         });
 
-        // HÀM HỦY UPLOAD
-        function cancelUpload() {
+        function cancelTransfer() {
             if (currentXHR) {
                 isAborted = true; 
                 currentXHR.abort();
-                
-                document.getElementById('upPercent').textContent = 'Đã hủy';
+                document.getElementById('progressPercent').textContent = 'Đã hủy';
                 document.getElementById('progressBar').style.background = '#f44336';
-                document.getElementById('btnCancelUpload').style.display = 'none';
+                document.getElementById('btnCancelProgress').style.display = 'none';
                 document.getElementById('fileInput').value = '';
                 currentXHR = null;
-                
+                showToast('⏹ Đã hủy tải');
                 setTimeout(() => {
-                    document.getElementById('uploadProgressBox').style.display = 'none';
+                    document.getElementById('progressBox').style.display = 'none';
                 }, 1500);
             }
         }
@@ -289,7 +357,7 @@
                             <span class="file-size">${(f.size/1024).toFixed(1)} KB ${f.origin==='remote' ? '<span style="color:#ff9800;font-size:10px;">(từ ĐT)</span>' : ''}</span>
                         </div>
                         <div class="file-actions">
-                            <a href="${f.url}" download="${f.name}" title="Tải xuống">⬇️</a>
+                            <a href="${f.url}" download="${f.name}" title="Tải xuống" style="font-size:20px; text-decoration:none;">⬇️</a>
                             <button onclick="deleteFile('${f.name}')" title="Xoá file">🗑️</button>
                         </div>
                     </div>
@@ -304,11 +372,11 @@
                     method: 'POST',
                     body: JSON.stringify({ name: name })
                 });
+                showToast('🗑️ Đã xoá file');
                 await loadFileList();
-            } catch (err) { alert('Lỗi khi xoá file!'); }
+            } catch (err) { showToast('❌ Lỗi khi xoá file!'); }
         }
 
-        // ==================== NOTES ====================
         let notesList = [];
         let currentEditIndex = -1;
         let isTyping = false;
@@ -339,11 +407,18 @@
                     <div class="note-text" onclick="openModal(${index})">${note || '<i style="color:#aaa;">(Trống)</i>'}</div>
                     <div class="note-actions">
                         <button class="btn-icon btn-edit" onclick="event.stopPropagation(); openModal(${index})" title="Chỉnh sửa">✏️</button>
-                        <button class="btn-icon btn-copy" onclick="event.stopPropagation(); copyNote(${index})" title="Sao chép">📋</button>
+                        <button class="btn-icon btn-copy copy-btn" data-clipboard-text="${escapeHtml(note)}" title="Sao chép">📋</button>
                         <button class="btn-icon btn-del" onclick="event.stopPropagation(); deleteNote(${index})" title="Xóa">🗑️</button>
                     </div>
                 </div>
             `}).join('');
+            
+            initClipboard();
+        }
+
+        function escapeHtml(text) {
+            if (!text) return "";
+            return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
         }
 
         function highlightNote(index) {
@@ -363,11 +438,8 @@
             notesList.splice(index, 1);
             if(currentEditIndex === index) currentEditIndex = -1;
             await syncNotesToServer();
+            showToast('🗑️ Đã xoá văn bản');
             renderNotes();
-        }
-
-        function copyNote(index) {
-            navigator.clipboard.writeText(notesList[index]).then(() => alert('Đã sao chép văn bản!'));
         }
 
         async function syncNotesToServer() {
@@ -379,7 +451,6 @@
             } catch (err) {}
         }
 
-        // --- POPUP MODAL LOGIC ---
         function openModal(index) {
             currentEditIndex = index;
             document.getElementById('modalTextarea').value = notesList[index] || "";
@@ -411,9 +482,9 @@
                 setTimeout(() => savedItem.classList.remove('saved'), 1500);
             }
             await syncNotesToServer();
+            showToast('💾 Đã lưu văn bản');
         }
 
-        // ==================== SHARE ====================
         async function loadShareInfo() {
             const urlEl = document.getElementById('shareUrl');
             urlEl.value = 'Đang lấy IP...';
@@ -427,10 +498,6 @@
             } catch (_) {
                 urlEl.value = window.location.href;
             }
-        }
-
-        function copyLink() {
-            navigator.clipboard.writeText(document.getElementById('shareUrl').value).then(() => alert('Đã copy link!'));
         }
     </script>
 </body>
